@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mk2bot"
+version = "0.1.0"
+description = "Telegram bot for Machi Koro 2"
+requires-python = ">=3.11"
+dependencies = [
+    "aiogram>=3.34,<4",
+    "aiosqlite>=0.21,<1",
+    "Babel>=2.17,<3",
+    "mk2lib>=1.1.2,<2",
+]
+
+[project.optional-dependencies]
+ai = ["mk2ai>=0.1.0,<1"]
+tests = [
+    "pytest>=8.3,<9",
+    "pytest-asyncio>=0.25,<1",
+]
+linting = ["mypy>=1.15,<2"]
+
+[project.scripts]
+mk2bot = "mk2bot.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["mk2bot*"]
+
+[tool.setuptools.package-data]
+mk2bot = ["locales/*/LC_MESSAGES/*.mo"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "mk2ai"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+plugins = []
+exclude = "(^mk2lib/|^mk2ai/|\\.git/)"
+
+[[tool.mypy.overrides]]
+module = "mk2ai.*"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "mk2lib.*"
+ignore_missing_imports = true
