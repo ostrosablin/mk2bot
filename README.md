@@ -30,11 +30,13 @@ source .venv/bin/activate
 python -m pip install --upgrade pip
 ```
 
-For development with the bundled rules engine, AI, tests, and type checker:
+For development with the AI, tests, and type checker:
 
 ```bash
-python -m pip install -e ./mk2lib -e ./mk2ai -e '.[tests,linting]'
+python -m pip install -e ./mk2ai -e '.[tests,linting]'
 ```
+
+This installs the corrected `mk2lib>=1.1.3` rules engine. An upstream checkout can still be installed editable when developing the engine itself.
 
 For human-only group games, omit `-e ./mk2ai`. The application detects whether `mk2ai` is available at startup.
 

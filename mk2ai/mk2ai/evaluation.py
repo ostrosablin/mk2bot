@@ -30,6 +30,7 @@ class EvaluationWeights:
     loan_office: float = 16.0
     finish_readiness: float = 110.0
     launch_readiness: float = 32.0
+    dual_mode_compensation: bool = True
 
 
 class PositionEvaluator:
@@ -52,21 +53,28 @@ class PositionEvaluator:
                 return -WIN_SCORE
             return 0.0
 
+        turn_deltas = {
+            (actor.player_id, dual): self._expected_turn_deltas(game, actor, dual)
+            for actor in game.players
+            for dual in (False, True)
+        }
         modes = {
-            actor.player_id: self._preferred_mode(game, actor)
+            actor.player_id: self._preferred_mode(
+                actor,
+                turn_deltas[actor.player_id, False],
+                turn_deltas[actor.player_id, True],
+            )
             for actor in game.players
         }
         own_turn_income = {
-            actor.player_id: self._expected_turn_delta(
-                game, actor, modes[actor.player_id], actor.player_id
-            )
+            actor.player_id: turn_deltas[
+                actor.player_id, modes[actor.player_id]
+            ][actor.player_id]
             for actor in game.players
         }
         round_income = {
             player.player_id: sum(
-                self._expected_turn_delta(
-                    game, actor, modes[actor.player_id], player.player_id
-                )
+                turn_deltas[actor.player_id, modes[actor.player_id]][player.player_id]
                 for actor in game.players
             )
             for player in game.players
@@ -155,45 +163,45 @@ class PositionEvaluator:
             risk += max(0, player.coins - 10) * 0.025 * len(opponents)
         return risk
 
-    def _preferred_mode(self, game: MachiKoroGame, actor: Player) -> bool:
-        single = self._expected_turn_delta(
-            game, actor, False, actor.player_id
-        )
-        double = self._expected_turn_delta(game, actor, True, actor.player_id)
-        return double > single
+    def _preferred_mode(
+        self,
+        actor: Player,
+        single: dict[int, float],
+        double: dict[int, float],
+    ) -> bool:
+        return double[actor.player_id] > single[actor.player_id]
 
-    def _expected_turn_delta(
+    def _expected_turn_deltas(
         self,
         game: MachiKoroGame,
         actor: Player,
         dual: bool,
-        perspective_id: int,
-    ) -> float:
-        return sum(
-            outcome.probability
-            * self._outcome_delta(game, actor, outcome, perspective_id)
-            for outcome in dice_outcomes(dual)
-        )
+    ) -> dict[int, float]:
+        totals = {player.player_id: 0.0 for player in game.players}
+        for outcome in dice_outcomes(dual):
+            deltas = self._outcome_deltas(game, actor, outcome)
+            for player_id, delta in deltas.items():
+                totals[player_id] += outcome.probability * delta
+        return totals
 
-    def _outcome_delta(
+    def _outcome_deltas(
         self,
         game: MachiKoroGame,
         actor: Player,
         outcome: DiceOutcome,
-        perspective_id: int,
-    ) -> float:
+    ) -> dict[int, float]:
         balances = {player.player_id: player.coins for player in game.players}
         deltas = {player.player_id: 0.0 for player in game.players}
         earned = False
 
         def earn(player: Player, amount: int) -> None:
             nonlocal earned
+            if player is actor and amount > 0:
+                earned = True
             if amount <= 0:
                 return
             balances[player.player_id] += amount
             deltas[player.player_id] += amount
-            if player is actor:
-                earned = True
 
         def transfer(sender: Player, recipient: Player, amount: int) -> None:
             actual = min(balances[sender.player_id], max(0, amount))
@@ -260,16 +268,29 @@ class PositionEvaluator:
             count = sum(
                 card.category == "food" for card in actor.establishments
             )
-            earn(actor, count)
+            if count:
+                earn(actor, count)
         if outcome.double and Effect.TAKE_2_COINS_ON_DOUBLE in game.active_effects:
             for opponent in forward_order[1:]:
                 transfer(opponent, actor, 2)
         if not earned:
-            if not outcome.double and Effect.NO_EARN_COMPENSATION_ONE_DICE in game.active_effects:
+            if self.weights.dual_mode_compensation:
+                single_mode = not outcome.dual
+                dual_mode = outcome.dual
+            else:
+                single_mode = not outcome.double
+                dual_mode = outcome.double
+            if (
+                single_mode
+                and Effect.NO_EARN_COMPENSATION_ONE_DICE in game.active_effects
+            ):
                 earn(actor, 2)
-            if outcome.double and Effect.NO_EARN_COMPENSATION_TWO_DICE in game.active_effects:
+            if (
+                dual_mode
+                and Effect.NO_EARN_COMPENSATION_TWO_DICE in game.active_effects
+            ):
                 earn(actor, 3)
-        return deltas[perspective_id]
+        return deltas
 
     def _exchange_value(self, game: MachiKoroGame, actor: Player) -> float:
         if not actor.establishments:

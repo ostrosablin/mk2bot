@@ -1,18 +1,23 @@
 from __future__ import annotations
 
+import pytest
+
 from mk2lib.const import Effect, GameState
 from mk2lib.dice import Dice
 from mk2lib.game import MachiKoroGame
 
 from mk2ai import (
     BuildAction,
+    EvaluationWeights,
     ExchangeAction,
     GiveAction,
     HeuristicController,
+    PositionEvaluator,
     RollAction,
     apply_action,
     clone_game,
 )
+from mk2ai.dice import DiceOutcome
 
 from .helpers import add_card, card, scored_action, set_decision_state, set_market
 
@@ -35,6 +40,81 @@ def test_flower_shop_is_valued_through_flower_garden_synergy(
     supported = scored_action(ranked, BuildAction("flower_shop")).score
     assert supported > unsupported
     assert ranked[0].action == BuildAction("flower_shop")
+
+
+def test_zero_combo_activation_matches_city_hall_compensation_rules(
+    game: MachiKoroGame,
+) -> None:
+    player = set_decision_state(game, GameState.ON_ROLL)
+    add_card(player, "flower_shop")
+    game.active_effects[Effect.NO_EARN_COMPENSATION_ONE_DICE] = card("city_hall")
+    outcome = DiceOutcome(6, False, False, 1 / 6)
+    evaluator = PositionEvaluator()
+    estimated = evaluator._outcome_deltas(game, player, outcome)[player.player_id]
+    simulated = clone_game(game)
+    assert simulated.roll_dice(
+        simulated.players[0], dual=False, dice=Dice(6, None)
+    )
+    actual = simulated.players[0].coins - player.coins
+    assert actual == 2
+    assert estimated == actual
+
+
+@pytest.mark.parametrize("dice", [Dice(6, None), Dice(2, 4)])
+def test_renovation_without_food_does_not_block_compensation(
+    game: MachiKoroGame,
+    dice: Dice,
+) -> None:
+    player = set_decision_state(game, GameState.ON_ROLL)
+    game.active_effects[Effect.GET_COIN_FOR_EACH_FOOD_IF_ROLLED_6] = card(
+        "renovation_company"
+    )
+    compensation = (
+        Effect.NO_EARN_COMPENSATION_TWO_DICE
+        if dice.dual
+        else Effect.NO_EARN_COMPENSATION_ONE_DICE
+    )
+    game.active_effects[compensation] = card(
+        "charterhouse" if dice.dual else "city_hall"
+    )
+    outcome = DiceOutcome(dice.sum, dice.double, dice.dual, 1.0)
+    evaluator = PositionEvaluator(
+        EvaluationWeights(dual_mode_compensation=True)
+    )
+    estimated = evaluator._outcome_deltas(game, player, outcome)[player.player_id]
+    simulated = clone_game(game)
+    assert simulated.roll_dice(simulated.players[0], dual=dice.dual, dice=dice)
+    actual = simulated.players[0].coins - player.coins
+    assert estimated == actual
+
+
+@pytest.mark.parametrize(
+    "landmark_names",
+    [(), ("city_hall",), ("charterhouse",), ("city_hall", "charterhouse")],
+)
+@pytest.mark.parametrize("dice", [Dice(4, None), Dice(2, 1), Dice(2, 2)])
+def test_no_income_compensation_matches_dice_mode_rules(
+    game: MachiKoroGame,
+    landmark_names: tuple[str, ...],
+    dice: Dice,
+) -> None:
+    player = set_decision_state(game, GameState.ON_ROLL)
+    for name in landmark_names:
+        effect = (
+            Effect.NO_EARN_COMPENSATION_ONE_DICE
+            if name == "city_hall"
+            else Effect.NO_EARN_COMPENSATION_TWO_DICE
+        )
+        game.active_effects[effect] = card(name)
+    outcome = DiceOutcome(dice.sum, dice.double, dice.dual, 1.0)
+    evaluator = PositionEvaluator(
+        EvaluationWeights(dual_mode_compensation=True)
+    )
+    estimated = evaluator._outcome_deltas(game, player, outcome)[player.player_id]
+    simulated = clone_game(game)
+    assert simulated.roll_dice(simulated.players[0], dual=dice.dual, dice=dice)
+    actual = simulated.players[0].coins - player.coins
+    assert estimated == actual
 
 
 def test_single_die_avoids_concentrated_high_red_cards(
