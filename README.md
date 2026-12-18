@@ -65,8 +65,8 @@ Each limit accepts a value from 0 to 4. Private-chat games require computer play
 
 Available commands:
 
-- `/start` — open the main menu or return to the current game.
-- `/status` — reopen the current game panel.
+- `/start` — open the main menu or replace the current game panel with a fresh message.
+- `/status` — replace the current game panel with a fresh message.
 - `/help` — show a short rules summary and a link to the full rules.
 - `/language` — choose English or Russian.
 
@@ -104,7 +104,7 @@ The default links are defined in `mk2bot/config.py`. The application does not lo
 
 ### Application flow
 
-`handlers.py` converts Telegram commands and callbacks into `GameService` operations. The service deserializes a `mk2lib` game, applies an action, projects engine events into notices, and saves the new state and panel metadata in a transaction. `screens.py` and `keyboards.py` render snapshots without changing game state. `panels.py` handles Telegram edits, notification delivery, retries, and recovery. `ai_queue.py` schedules computer turns outside the request handler.
+`handlers.py` converts Telegram commands and callbacks into `GameService` operations. The service deserializes a `mk2lib` game, applies an action, projects engine events into notices, and saves the new state and panel metadata in a transaction. `screens.py` and `keyboards.py` render snapshots without changing game state. `panels.py` edits the panel for navigation-only updates and replaces it after public event messages, `/start`, `/status`, or the refresh button, keeping the panel below new chat activity. It falls back to a fresh message when editing fails. Notification delivery, retries, and recovery use the same boundary. `ai_queue.py` schedules computer turns outside the request handler.
 
 ## Development and verification
 

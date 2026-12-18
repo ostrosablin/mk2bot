@@ -56,7 +56,7 @@ def manager(bot: AsyncMock, service: GameService) -> PanelManager:
 
 
 @pytest.mark.asyncio
-async def test_success_replaces_panel_and_events_precede_it(
+async def test_notice_replaces_panel_while_notice_free_update_edits(
     service: GameService, alice: PlayerIdentity, bob: PlayerIdentity
 ) -> None:
     bot = make_bot()
@@ -65,19 +65,48 @@ async def test_success_replaces_panel_and_events_precede_it(
     assert created.game_id is not None
     await panels.publish_and_deliver(created, origin_message_id=40)
 
-    bot.delete_message.assert_awaited_once_with(-100, 40)
-    bot.edit_message_text.assert_not_called()
+    bot.edit_message_text.assert_awaited_once()
+    assert bot.edit_message_text.await_args is not None
+    assert bot.edit_message_text.await_args.kwargs["message_id"] == 40
+    bot.delete_message.assert_not_called()
     panel = await get_panel(service.database.connection, created.game_id)
-    assert panel and panel.message_id == 1
+    assert panel and panel.message_id == 40
 
     joined = await service.join(-100, bob, created.game_id, created.revision)
     await panels.publish_and_deliver(joined, origin_message_id=panel.message_id)
     sent_texts = [call.kwargs["text"] for call in bot.send_message.await_args_list]
-    assert "joined the game" in sent_texts[-2]
-    assert "Lobby" in sent_texts[-1]
-    bot.delete_message.assert_awaited_with(-100, 1)
+    assert len(sent_texts) == 2
+    assert "joined the game" in sent_texts[0]
+    assert "Lobby" in sent_texts[1]
+    bot.edit_message_text.assert_awaited_once()
+    bot.delete_message.assert_awaited_once_with(-100, 40)
     panel = await get_panel(service.database.connection, created.game_id)
-    assert panel and panel.message_id == 3
+    assert panel and panel.message_id == 2
+    assert panel.rendered_revision == panel.desired_revision
+
+
+@pytest.mark.asyncio
+async def test_navigation_without_public_events_edits_panel(
+    service: GameService, alice: PlayerIdentity
+) -> None:
+    bot = make_bot()
+    panels = manager(bot, service)
+    created = await service.create_lobby(-100, alice)
+    assert created.game_id is not None
+    await panels.publish_and_deliver(created)
+    bot.send_message.reset_mock()
+
+    refreshed = await service.navigate(-100, alice, created.game_id, "players")
+    assert refreshed.ok
+    await panels.publish_and_deliver(refreshed, origin_message_id=1)
+
+    bot.edit_message_text.assert_awaited_once()
+    assert bot.edit_message_text.await_args is not None
+    assert bot.edit_message_text.await_args.kwargs["message_id"] == 1
+    bot.send_message.assert_not_called()
+    bot.delete_message.assert_not_called()
+    panel = await get_panel(service.database.connection, created.game_id)
+    assert panel and panel.message_id == 1
     assert panel.rendered_revision == panel.desired_revision
 
 
@@ -99,8 +128,12 @@ async def test_failed_action_only_returns_toast_without_replacement(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error_message",
+    ["Bad Request: message to edit not found", "Bad Request: message is too old"],
+)
 async def test_background_recovery_can_edit_and_falls_back_to_send(
-    service: GameService, alice: PlayerIdentity
+    service: GameService, alice: PlayerIdentity, error_message: str
 ) -> None:
     bot = make_bot()
     panels = manager(bot, service)
@@ -118,12 +151,61 @@ async def test_background_recovery_can_edit_and_falls_back_to_send(
     await service.navigate(-100, alice, created.game_id, "back")
     method = EditMessageText(chat_id=-100, message_id=1, text="old")
     bot.edit_message_text.side_effect = TelegramBadRequest(
-        method=method, message="Bad Request: message to edit not found"
+        method=method, message=error_message
     )
     await panels.publish(created.game_id)
     bot.send_message.assert_awaited_once()
+    bot.delete_message.assert_awaited_once_with(-100, 1)
     panel = await get_panel(service.database.connection, created.game_id)
     assert panel and panel.message_id == 2
+
+
+@pytest.mark.asyncio
+async def test_explicit_replacement_sends_new_and_deletes_old(
+    service: GameService, alice: PlayerIdentity
+) -> None:
+    bot = make_bot()
+    panels = manager(bot, service)
+    created = await service.create_lobby(-100, alice)
+    assert created.game_id is not None
+    await panels.publish_and_deliver(created)
+    bot.send_message.reset_mock()
+
+    refreshed = await service.navigate(-100, alice, created.game_id, "players")
+    assert refreshed.ok
+    await panels.publish_and_deliver(refreshed, origin_message_id=1, replace=True)
+
+    bot.edit_message_text.assert_not_called()
+    bot.send_message.assert_awaited_once()
+    bot.delete_message.assert_awaited_once_with(-100, 1)
+    panel = await get_panel(service.database.connection, created.game_id)
+    assert panel and panel.message_id == 2
+    assert panel.rendered_revision == panel.desired_revision
+
+
+@pytest.mark.asyncio
+async def test_recovery_replaces_panel_after_pending_notice(
+    service: GameService, alice: PlayerIdentity, bob: PlayerIdentity
+) -> None:
+    bot = make_bot()
+    panels = manager(bot, service)
+    created = await service.create_lobby(-100, alice)
+    assert created.game_id is not None
+    joined = await service.join(-100, bob, created.game_id, created.revision)
+    assert joined.ok
+    await panels.publish(created.game_id)
+    bot.send_message.reset_mock()
+
+    await panels.recover()
+
+    bot.edit_message_text.assert_not_called()
+    sent_texts = [call.kwargs["text"] for call in bot.send_message.await_args_list]
+    assert len(sent_texts) == 2
+    assert "joined the game" in sent_texts[0]
+    assert "Lobby" in sent_texts[1]
+    bot.delete_message.assert_awaited_once_with(-100, 1)
+    panel = await get_panel(service.database.connection, created.game_id)
+    assert panel and panel.message_id == 3
 
 
 @pytest.mark.asyncio

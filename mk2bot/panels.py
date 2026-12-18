@@ -76,6 +76,7 @@ class PanelManager:
             for reason in (
                 "message to edit not found",
                 "message can't be edited",
+                "message is too old",
                 "message not found",
                 "message_id_invalid",
                 "message to be edited not found",
@@ -167,6 +168,21 @@ class PanelManager:
                             delivered_id = target_id
                         elif self._cannot_edit(error):
                             delivered_id = await self._send(panel.chat_id, rendered)
+                            try:
+                                await self.rate_limiter.run(
+                                    panel.chat_id,
+                                    lambda: self.bot.delete_message(
+                                        panel.chat_id, target_id
+                                    ),
+                                    content=False,
+                                )
+                            except TelegramAPIError as delete_error:
+                                logger.info(
+                                    "Could not delete superseded panel %s in chat %s: %s",
+                                    target_id,
+                                    panel.chat_id,
+                                    delete_error,
+                                )
                         else:
                             raise
                 else:
@@ -224,13 +240,19 @@ class PanelManager:
             await save_panel(connection, panel)
 
     async def publish_and_deliver(
-        self, outcome: ActionOutcome, origin_message_id: int | None = None
+        self,
+        outcome: ActionOutcome,
+        origin_message_id: int | None = None,
+        replace: bool = False,
     ) -> None:
         if outcome.game_id is None or not outcome.changed:
             return
-        await self.deliver_outbox(outcome.game_id)
+        events_delivered = await self.deliver_outbox(outcome.game_id)
         await self.publish(
-            outcome.game_id, origin_message_id, force=True, replace=True
+            outcome.game_id,
+            origin_message_id,
+            force=True,
+            replace=replace or events_delivered,
         )
 
     @staticmethod
@@ -249,15 +271,16 @@ class PanelManager:
             chunks.append(current)
         return chunks
 
-    async def deliver_outbox(self, game_id: int) -> None:
+    async def deliver_outbox(self, game_id: int) -> bool:
         async with self._lock(game_id):
-            await self._deliver_outbox(game_id)
+            return await self._deliver_outbox(game_id)
 
-    async def _deliver_outbox(self, game_id: int) -> None:
+    async def _deliver_outbox(self, game_id: int) -> bool:
         snapshot = await self.service.snapshot(game_id)
         if snapshot is None or snapshot.record.chat_id in self._paused_chats:
-            return
+            return False
         translator = self.localizer.translator(snapshot.locale)
+        delivered = False
         pending = await get_pending_outbox(self.database.connection, game_id)
         for item in pending:
             async with self.database.transaction() as connection:
@@ -280,25 +303,27 @@ class PanelManager:
                             parse_mode=ParseMode.HTML,
                         ),
                     )
+                    delivered = True
             except asyncio.CancelledError:
                 async with self.database.transaction() as connection:
                     await release_outbox_claim(connection, item.outbox_id)
                 raise
             except TelegramRetryAfter as error:
                 await self._retry(item.outbox_id, error.retry_after, str(error))
-                return
+                return delivered
             except TelegramNetworkError as error:
                 await self._retry(item.outbox_id, min(60, 2 ** item.attempts), str(error))
-                return
+                return delivered
             except TelegramForbiddenError as error:
                 self._paused_chats.add(item.chat_id)
                 await self._pause(item.outbox_id, str(error))
-                return
+                return delivered
             except TelegramBadRequest as error:
                 await self._pause(item.outbox_id, str(error))
-                return
+                return delivered
             async with self.database.transaction() as connection:
                 await mark_outbox_sent(connection, item.outbox_id)
+        return delivered
 
     async def _retry(self, outbox_id: int, delay: float, error: str) -> None:
         async with self.database.transaction() as connection:
@@ -314,8 +339,8 @@ class PanelManager:
         game_ids.update(item.game_id for item in await get_pending_outbox(connection))
         for game_id in sorted(game_ids):
             try:
-                await self.deliver_outbox(game_id)
-                await self.publish(game_id)
+                events_delivered = await self.deliver_outbox(game_id)
+                await self.publish(game_id, replace=events_delivered)
             except (TelegramAPIError, asyncio.CancelledError) as error:
                 if isinstance(error, asyncio.CancelledError):
                     raise

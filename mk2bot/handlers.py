@@ -90,7 +90,8 @@ def create_router(
             if active.is_ai_turn and ai_queue is not None:
                 ai_queue.schedule(active.record.game_id)
             await panels.publish_and_deliver(
-                ActionOutcome(True, active.record.game_id, active.record.revision, True)
+                ActionOutcome(True, active.record.game_id, active.record.revision, True),
+                replace=True,
             )
             return
         if is_private:
@@ -165,6 +166,7 @@ def create_router(
         query: CallbackQuery,
         outcome: ActionOutcome,
         origin_message_id: int,
+        replace: bool = False,
     ) -> None:
         chat_id = query.message.chat.id if query.message is not None else 0
         tr = await translator(chat_id)
@@ -180,7 +182,9 @@ def create_router(
             render_error(outcome.errors[-1], tr, names) if outcome.errors else None
         )
         try:
-            await panels.publish_and_deliver(outcome, origin_message_id)
+            await panels.publish_and_deliver(
+                outcome, origin_message_id, replace=replace
+            )
         except TelegramAPIError:
             logger.exception("Could not publish game panel %s", outcome.game_id)
             error_text = tr.gettext(
@@ -339,6 +343,11 @@ def create_router(
             outcome = ActionOutcome(
                 False, game_id, revision, errors=[Notice("unknown_action")]
             )
-        await finish(query, outcome, message.message_id)
+        await finish(
+            query,
+            outcome,
+            message.message_id,
+            replace=action == Action.REFRESH,
+        )
 
     return router

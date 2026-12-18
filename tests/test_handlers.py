@@ -38,7 +38,7 @@ def native_dice(message_id: int, value: int) -> Message:
 
 
 @pytest.mark.asyncio
-async def test_roll_callback_uses_native_dice_and_replaces_panel(
+async def test_roll_callback_uses_native_dice_and_replaces_panel_after_events(
     service: GameService, alice: PlayerIdentity, bob: PlayerIdentity
 ) -> None:
     created = await service.create_lobby(-100, alice)
@@ -93,9 +93,64 @@ async def test_roll_callback_uses_native_dice_and_replaces_panel(
     assert snapshot.game.dice.sum == 11
     assert bot.send_dice.await_count == 2
     query.answer.assert_awaited_once()
+    bot.edit_message_text.assert_not_called()
     bot.delete_message.assert_awaited_with(-100, 77)
     assert snapshot.panel.message_id is not None
     assert snapshot.panel.message_id != 77
+
+
+@pytest.mark.asyncio
+async def test_start_and_status_replace_active_panel(
+    service: GameService, alice: PlayerIdentity
+) -> None:
+    created = await service.create_lobby(-100, alice)
+    assert created.ok and created.game_id is not None
+    router, panels, _ = private_router(service)
+    handler = next(
+        item for item in router.message.handlers if item.callback.__name__ == "start"
+    ).callback
+    message = AsyncMock(spec=Message)
+    message.chat = Chat(id=-100, type="group")
+    message.answer = AsyncMock()
+
+    await handler(message)
+    await handler(message)
+
+    assert panels.publish_and_deliver.await_count == 2
+    for call in panels.publish_and_deliver.await_args_list:
+        assert call.args[0].game_id == created.game_id
+        assert call.kwargs["replace"] is True
+    message.answer.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_refresh_callback_replaces_active_panel(
+    service: GameService, alice: PlayerIdentity
+) -> None:
+    created = await service.create_lobby(-100, alice)
+    assert created.ok and created.game_id is not None
+    router, panels, _ = private_router(service)
+    handler = router.callback_query.handlers[0].callback
+    query = AsyncMock(spec=CallbackQuery)
+    query.message = outgoing_message(78)
+    query.from_user = User(id=alice.user_id, is_bot=False, first_name="Alice")
+    query.answer = AsyncMock()
+
+    await handler(
+        query,
+        GameCallback(
+            action=Action.REFRESH.value,
+            game_id=created.game_id,
+            revision=created.revision,
+        ),
+    )
+
+    call = panels.publish_and_deliver.await_args
+    assert call is not None
+    assert call.args[0].game_id == created.game_id
+    assert call.args[1] == 78
+    assert call.kwargs["replace"] is True
+    query.answer.assert_awaited_once()
 
 
 def private_message(message_id: int = 1) -> Message:
